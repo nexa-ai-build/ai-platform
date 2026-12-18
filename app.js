@@ -481,22 +481,30 @@ function parseMem(text) {
 }
 
 async function callPollinations(messages) {
-  const res = await fetch('https://text.pollinations.ai/openai', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'openai-fast', messages, temperature: 0.6, private: true })
-  });
-  if (res.status === 402) {
-    const body = await res.json().catch(() => ({}));
-    const msg = (body && body.error && body.error.message) || '';
+  let res;
+  try {
+    res = await fetch('https://text.pollinations.ai/openai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'openai-fast', messages, temperature: 0.6, private: true })
+    });
+  } catch (e) {
+    throw { kind: 'net' };
+  }
+  const raw = await res.text().catch(() => '');
+  let data = null;
+  try { data = JSON.parse(raw); } catch (e) { data = null; }
+  const apiErr = data && data.error;
+  if (res.status === 402 || (apiErr && apiErr.code === 'FREE_LIMIT')) {
+    const msg = (apiErr && apiErr.message) || '';
     const m = msg.match(/after (\d+)\s*s/i);
     throw { kind: 'rate', wait: m ? parseInt(m[1], 10) : 45 };
   }
-  if (!res.ok) throw { kind: 'net', status: res.status };
-  const j = await res.json();
-  const out = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
-  if (!out) throw { kind: 'empty' };
-  return out;
+  if (!res.ok) throw { kind: 'net', status: res.status, body: raw.slice(0, 200) };
+  let out = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+  if (Array.isArray(out)) out = out.map(p => (p && p.text) || '').join('');
+  if (!out || !String(out).trim()) throw { kind: 'empty', body: raw.slice(0, 200) };
+  return String(out);
 }
 
 const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
@@ -574,6 +582,7 @@ function noticeRetry(msgKey) {
   const b = $('#retryBtn');
   if (b) b.onclick = () => { clearNotice(); reply(); };
 }
+let autoRetries = 0;
 function rateCountdown(sec) {
   clearInterval(rateTimer);
   let left = Math.max(1, Math.ceil(sec));
@@ -584,8 +593,14 @@ function rateCountdown(sec) {
       n.innerHTML = '<span>' + esc(t('rateNotice').replace('{s}', left)) + '</span>';
     } else {
       clearInterval(rateTimer);
-      n.innerHTML = '<span>' + esc(t('retry')) + '…</span>';
-      reply();
+      if (autoRetries < 2) {
+        autoRetries++;
+        n.innerHTML = '<span>' + esc(t('retry')) + '…</span>';
+        reply();
+      } else {
+        autoRetries = 0;
+        noticeRetry('errModel');
+      }
     }
   };
   paint();
@@ -616,6 +631,7 @@ async function reply() {
     console.warn('chat error', err);
     if (err && err.kind === 'rate') { rateCountdown(err.wait || 45); return; }
     if (err && err.kind === 'key') { noticeRetry('errModel'); return; }
+    if (err && err.kind === 'empty') { noticeRetry('errModel'); return; }
     noticeRetry('errNet');
   }
 }
@@ -628,6 +644,7 @@ async function send() {
   autosize();
   clearNotice();
   clearInterval(rateTimer);
+  autoRetries = 0;
   const conv = await ensureConv(text);
   await addMessage(conv.id, 'user', text);
   if (state.convs.find(c => c.id === conv.id) && state.convs.find(c => c.id === conv.id).title === t('newChatTitle')) {
