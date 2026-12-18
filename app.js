@@ -480,35 +480,40 @@ function parseMem(text) {
   return { clean, facts };
 }
 
+const FREE_MODELS = ['openai-fast', 'gpt-oss-20b', 'openai'];
 async function callPollinations(messages) {
-  // The free endpoint rejects a system role, so system instructions travel as a leading user turn.
   const sys = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
   const rest = messages.filter(m => m.role !== 'system').map(m => ({ role: m.role, content: m.content }));
   const payloadMsgs = sys ? [{ role: 'user', content: 'تعليمات للنظام:\n' + sys }].concat(rest) : rest;
-  let res;
-  try {
-    res = await fetch('https://text.pollinations.ai/openai', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'openai-fast', messages: payloadMsgs, temperature: 0.6, private: true })
-    });
-  } catch (e) {
-    throw { kind: 'net' };
+  let last = { kind: 'net' };
+  for (const model of FREE_MODELS) {
+    let res;
+    try {
+      res = await fetch('https://text.pollinations.ai/openai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages: payloadMsgs, temperature: 0.6, private: true })
+      });
+    } catch (e) {
+      throw { kind: 'net' };
+    }
+    const raw = await res.text().catch(() => '');
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    const apiErr = data && data.error;
+    if (res.status === 402 || (apiErr && apiErr.code === 'FREE_LIMIT')) {
+      const msg = (apiErr && apiErr.message) || '';
+      const m = msg.match(/after (\d+)\s*s/i);
+      throw { kind: 'rate', wait: m ? parseInt(m[1], 10) : 45 };
+    }
+    if (res.status === 400) { last = { kind: 'model' }; continue; }
+    if (!res.ok) { last = { kind: 'net', status: res.status }; continue; }
+    let out = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+    if (Array.isArray(out)) out = out.map(p => (p && p.text) || '').join('');
+    if (!out || !String(out).trim()) { last = { kind: 'empty' }; continue; }
+    return String(out);
   }
-  const raw = await res.text().catch(() => '');
-  let data = null;
-  try { data = JSON.parse(raw); } catch (e) { data = null; }
-  const apiErr = data && data.error;
-  if (res.status === 402 || (apiErr && apiErr.code === 'FREE_LIMIT')) {
-    const msg = (apiErr && apiErr.message) || '';
-    const m = msg.match(/after (\d+)\s*s/i);
-    throw { kind: 'rate', wait: m ? parseInt(m[1], 10) : 45 };
-  }
-  if (!res.ok) throw { kind: 'net', status: res.status, body: raw.slice(0, 200) };
-  let out = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-  if (Array.isArray(out)) out = out.map(p => (p && p.text) || '').join('');
-  if (!out || !String(out).trim()) throw { kind: 'empty', body: raw.slice(0, 200) };
-  return String(out);
+  throw last;
 }
 
 const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
@@ -635,7 +640,7 @@ async function reply() {
     console.warn('chat error', err);
     if (err && err.kind === 'rate') { rateCountdown(err.wait || 45); return; }
     if (err && err.kind === 'key') { noticeRetry('errModel'); return; }
-    if (err && err.kind === 'empty') { noticeRetry('errModel'); return; }
+    if (err && (err.kind === 'empty' || err.kind === 'model')) { noticeRetry('errModel'); return; }
     noticeRetry('errNet');
   }
 }
