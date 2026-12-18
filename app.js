@@ -481,12 +481,16 @@ function parseMem(text) {
 }
 
 async function callPollinations(messages) {
+  // The free endpoint rejects a system role, so system instructions travel as a leading user turn.
+  const sys = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
+  const rest = messages.filter(m => m.role !== 'system').map(m => ({ role: m.role, content: m.content }));
+  const payloadMsgs = sys ? [{ role: 'user', content: 'تعليمات للنظام:\n' + sys }].concat(rest) : rest;
   let res;
   try {
     res = await fetch('https://text.pollinations.ai/openai', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'openai-fast', messages, temperature: 0.6, private: true })
+      body: JSON.stringify({ model: 'openai-fast', messages: payloadMsgs, temperature: 0.6, private: true })
     });
   } catch (e) {
     throw { kind: 'net' };
