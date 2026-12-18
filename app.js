@@ -489,7 +489,7 @@ async function callPollinations(messages) {
   for (const model of FREE_MODELS) {
     let res;
     try {
-      res = await fetch('https://text.pollinations.ai/openai', {
+      res = await fetch('https://text.pollinations.ai/openai?referrer=personal-assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model, messages: payloadMsgs, temperature: 0.6, private: true })
@@ -602,7 +602,7 @@ function rateCountdown(sec) {
       n.innerHTML = '<span>' + esc(t('rateNotice').replace('{s}', left)) + '</span>';
     } else {
       clearInterval(rateTimer);
-      if (autoRetries < 2) {
+      if (autoRetries < 3) {
         autoRetries++;
         n.innerHTML = '<span>' + esc(t('retry')) + '…</span>';
         reply();
